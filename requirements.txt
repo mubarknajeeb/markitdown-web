@@ -1,0 +1,2 @@
+streamlit>=1.40,<2
+markitdown[pdf,docx,pptx,xlsx,xls]
