@@ -7,21 +7,17 @@ from zipfile import ZIP_DEFLATED, ZipFile
 import streamlit as st
 from markitdown import MarkItDown
 
+from format_support import MAX_FILE_BYTES, convert_to_markdown, support_summary
+
 st.set_page_config(
-    page_title="محوّل المستندات | MarkItDown",
+    page_title="محوّل الملفات إلى Markdown",
     page_icon="📄",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-MAX_FILE_SIZE = 25 * 1024 * 1024
 MAX_TOTAL_SIZE = 50 * 1024 * 1024
 MAX_FILES = 10
-
-SUPPORTED_EXTENSIONS = [
-    "pdf", "docx", "pptx", "xlsx", "xls",
-    "html", "htm", "csv", "json", "xml", "txt", "md",
-]
 
 st.markdown(
     """
@@ -48,23 +44,32 @@ st.markdown(
 st.markdown(
     """
     <div class="hero">
-      <h1>محوّل المستندات إلى Markdown</h1>
-      <p>ارفع مستنداتك، حوّلها بمحرك Microsoft MarkItDown، ثم نزّل ملفات Markdown لتستخدمها مع ChatGPT أو Claude أو أي مساعد ذكاء اصطناعي.</p>
+      <h1>محوّل الملفات إلى Markdown</h1>
+      <p>ارفع المستندات والصور والأرشيفات والملفات النصية. تُحوّل الصيغ المدعومة إلى Markdown، ويُستخرج النص من الصور والصفحات المصوّرة باستخدام OCR عند توفره.</p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-with st.expander("أنواع الملفات المدعومة وحدود الاستخدام", expanded=False):
-    st.write("PDF، Word (DOCX)، PowerPoint (PPTX)، Excel (XLSX وXLS)، HTML، CSV، JSON، XML، TXT وMarkdown.")
-    st.write("حتى 10 ملفات في المرة الواحدة. الحد الأقصى 25 ميجابايت للملف و50 ميجابايت لمجموع الملفات.")
-    st.caption("النسخة الأولى لا تنفّذ OCR للصفحات المصوّرة، ولا تستخدم خدمات ذكاء اصطناعي خارجية أثناء التحويل.")
+with st.expander("الصيغ التي يتعامل معها التطبيق", expanded=False):
+    for category, formats in support_summary():
+        st.markdown(f"**{category}:** {formats}")
+    st.caption(
+        "لا يمكن تحويل كل صيغة موجودة حرفيًا. الملفات المشفّرة مثل GPG تحتاج فك التشفير، "
+        "وبعض الصيغ القديمة أو المتخصصة قد تتطلب برامج نظام غير متاحة على الاستضافة."
+    )
+
+with st.expander("حدود الاستخدام والخصوصية", expanded=False):
+    st.write("حتى 10 ملفات في المرة الواحدة، بحد أقصى 25 ميجابايت للملف و50 ميجابايت لمجموع الرفع.")
+    st.write("الأرشيفات لها حدود إضافية للحجم بعد فك الضغط وعدد الملفات ومستويات التداخل للحماية من الملفات الضارة.")
+    st.write("OCR للصور وPDF يستخدم Tesseract المحلي على الخادم؛ لا يحتاج مفتاح API. قد تختلف الدقة حسب جودة الصورة واللغة والخط.")
+    st.write("تفريغ الصوت إلى نص وتحليل محتوى الفيديو غير مفعّلين تلقائيًا. لا ترفع ملفات حساسة إلى استضافة عامة.")
 
 uploaded_files = st.file_uploader(
     "اختر الملفات المراد تحويلها",
-    type=SUPPORTED_EXTENSIONS,
+    type=None,
     accept_multiple_files=True,
-    help="يمكنك اختيار عدة ملفات من الهاتف أو الكمبيوتر.",
+    help="يمكن رفع أي امتداد؛ سيحاول التطبيق اختيار المحوّل المناسب، ويعرض سبب الرفض عند عدم توفر دعم للصيغة.",
 )
 
 if uploaded_files:
@@ -73,48 +78,43 @@ if uploaded_files:
 
     if len(uploaded_files) > MAX_FILES:
         st.error(f"الحد الأقصى هو {MAX_FILES} ملفات في المرة الواحدة.")
-    elif any(file.size > MAX_FILE_SIZE for file in uploaded_files):
+    elif any(file.size > MAX_FILE_BYTES for file in uploaded_files):
         st.error("يوجد ملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).")
     elif total_size > MAX_TOTAL_SIZE:
         st.error("مجموع أحجام الملفات يتجاوز 50 ميجابايت.")
     elif st.button("بدء التحويل", type="primary", use_container_width=True):
         converter = MarkItDown(enable_plugins=False)
-        results: list[tuple[str, str]] = []
+        results: list[tuple[str, str, str]] = []
         failures: list[tuple[str, str]] = []
 
         progress = st.progress(0, text="جارٍ تجهيز الملفات...")
         for index, uploaded in enumerate(uploaded_files, start=1):
             filename = Path(uploaded.name).name
-            extension = Path(filename).suffix.lower().lstrip(".")
             try:
-                uploaded.seek(0)
-                converted = converter.convert_stream(
-                    BytesIO(uploaded.getvalue()),
-                    file_extension=extension,
-                )
-                markdown = converted.markdown or ""
+                markdown, method = convert_to_markdown(filename, uploaded.getvalue(), converter)
                 if not markdown.strip():
                     raise ValueError("لم ينتج المحوّل نصًا من هذا الملف.")
-                results.append((filename, markdown))
+                results.append((filename, markdown, method))
             except Exception as exc:
-                failures.append((filename, str(exc).splitlines()[0][:240] or "تعذّر تحويل الملف."))
+                message = str(exc).splitlines()[0][:240] or "تعذّر تحويل الملف."
+                failures.append((filename, message))
             progress.progress(index / len(uploaded_files), text=f"تمت معالجة {index} من {len(uploaded_files)}")
+        progress.empty()
 
         st.session_state["conversion_results"] = results
         st.session_state["conversion_failures"] = failures
-        progress.empty()
 
 if "conversion_results" in st.session_state:
     results = st.session_state["conversion_results"]
     failures = st.session_state.get("conversion_failures", [])
 
     if results:
-        st.success(f"اكتمل تحويل {len(results)} ملف بنجاح.")
+        st.success(f"اكتمل استخراج المحتوى من {len(results)} ملف بنجاح.")
         if len(results) == 1:
-            filename, markdown = results[0]
+            filename, markdown, method = results[0]
             output_name = f"{Path(filename).stem}.md"
+            st.caption(f"طريقة المعالجة: {method}")
             st.subheader("معاينة النتيجة")
-            st.caption(output_name)
             st.text_area("محتوى Markdown", value=markdown, height=360, disabled=True, label_visibility="collapsed")
             st.download_button(
                 "تنزيل ملف Markdown",
@@ -125,10 +125,10 @@ if "conversion_results" in st.session_state:
                 use_container_width=True,
             )
         else:
-            st.subheader("الملفات المحوّلة")
-            for index, (filename, markdown) in enumerate(results):
+            st.subheader("الملفات المعالجة")
+            for index, (filename, markdown, method) in enumerate(results):
                 output_name = f"{Path(filename).stem}.md"
-                with st.expander(f"📄 {output_name}"):
+                with st.expander(f"📄 {output_name} — {method}"):
                     st.text_area(
                         f"معاينة {output_name}",
                         value=markdown,
@@ -148,7 +148,7 @@ if "conversion_results" in st.session_state:
             archive_buffer = BytesIO()
             used_names: set[str] = set()
             with ZipFile(archive_buffer, "w", compression=ZIP_DEFLATED) as archive:
-                for filename, markdown in results:
+                for filename, markdown, _method in results:
                     stem = Path(filename).stem
                     output_name = f"{stem}.md"
                     suffix = 2
@@ -173,6 +173,6 @@ if "conversion_results" in st.session_state:
 
 st.divider()
 st.markdown(
-    '<p class="muted" style="text-align:center;direction:rtl">يعمل هذا الموقع باستخدام Streamlit وMicrosoft MarkItDown. لا يضيف المشروع تخزينًا دائمًا للملفات المرفوعة.</p>',
+    '<p class="muted" style="text-align:center;direction:rtl">يعتمد التطبيق على Microsoft MarkItDown وأدوات استخراج محلية. لا يضيف المشروع تخزينًا دائمًا للملفات المرفوعة.</p>',
     unsafe_allow_html=True,
 )

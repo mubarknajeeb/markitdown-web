@@ -1,0 +1,6 @@
+tesseract-ocr
+tesseract-ocr-ara
+poppler-utils
+unar
+antiword
+catdoc
